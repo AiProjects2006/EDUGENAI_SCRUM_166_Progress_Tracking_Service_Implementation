@@ -59,17 +59,35 @@ public class ProgressSummaryService {
         ensureSubject(summary, 2L, "ICT", "#66f2ff");
         ensureSubject(summary, 3L, "Environmental Studies", "#06d6a0");
 
-        // Delete obsolete badges (e.g. legacy science, reader, grammar)
+        // Delete obsolete badges outside the active achievement & subject badge set
         List<StudentBadge> existingBadges = badgeRepo.findByProgressSummary_UserId(userId);
-        Set<String> validBadgeCodes = Set.of("math", "ict", "environmental");
+        Set<String> validBadgeCodes = Set.of(
+                "first_quest",
+                "bronze_achiever",
+                "silver_achiever",
+                "gold_achiever",
+                "diamond_master",
+                "quest_explorer",
+                "module_champion",
+                "math",
+                "ict",
+                "environmental"
+        );
         for (StudentBadge b : existingBadges) {
             if (!validBadgeCodes.contains(b.getBadgeCode())) {
                 badgeRepo.delete(b);
             }
         }
 
-        // Ensure 3 badges matching the subjects exist
-        ensureBadge(summary, "math", "Math Whiz", "twemoji:1st-place-medal");
+        // Ensure milestone, score-tier, and subject badges exist
+        ensureBadge(summary, "first_quest", "First Quest", "twemoji:star");
+        ensureBadge(summary, "bronze_achiever", "Bronze Starter", "twemoji:3rd-place-medal");
+        ensureBadge(summary, "silver_achiever", "Silver Explorer", "twemoji:2nd-place-medal");
+        ensureBadge(summary, "gold_achiever", "Gold Achiever", "twemoji:1st-place-medal");
+        ensureBadge(summary, "diamond_master", "Diamond Mastery", "twemoji:gem-stone");
+        ensureBadge(summary, "quest_explorer", "Quest Explorer", "twemoji:glowing-star");
+        ensureBadge(summary, "module_champion", "Module Champion", "twemoji:trophy");
+        ensureBadge(summary, "math", "Math Whiz", "twemoji:abacus");
         ensureBadge(summary, "ict", "ICT Wizard", "twemoji:laptop");
         ensureBadge(summary, "environmental", "Eco Champion", "twemoji:seedling");
     }

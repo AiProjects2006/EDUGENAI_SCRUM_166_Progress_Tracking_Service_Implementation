@@ -53,13 +53,15 @@ public class ActivityProgressRollupService {
         }
 
         int levelNum = req.getLevelNumber() != null ? req.getLevelNumber() : 1;
+        BigDecimal score = req.getScorePercentage() != null ? req.getScorePercentage() : BigDecimal.valueOf(100);
+        boolean isPassedScore = score.compareTo(BigDecimal.valueOf(40)) >= 0;
         boolean isBoss = Boolean.TRUE.equals(req.getIsBossLevel()) || levelNum >= totalLevels;
         boolean isFirstCompletion = false;
 
         if (isBoss) {
             // Boss / Final level: Cap at totalLevels (never advance past totalLevels!)
             mp.setCurrentLevelId(Math.min(levelNum, totalLevels));
-            isFirstCompletion = !Boolean.TRUE.equals(mp.getIsCompleted());
+            isFirstCompletion = isPassedScore && !Boolean.TRUE.equals(mp.getIsCompleted());
             if (isFirstCompletion) {
                 mp.setIsCompleted(true);
                 mp.setCompletedAt(LocalDateTime.now());
@@ -146,10 +148,12 @@ public class ActivityProgressRollupService {
                 }
             }
         } else {
-            // Non-boss level: Advance to next level, but never exceed totalLevels
-            int nextLevel = Math.min(levelNum + 1, totalLevels);
-            if (nextLevel > mp.getCurrentLevelId()) {
-                mp.setCurrentLevelId(nextLevel);
+            // Non-boss level: Advance to next level on passing score, but never exceed totalLevels
+            if (isPassedScore) {
+                int nextLevel = Math.min(levelNum + 1, totalLevels);
+                if (nextLevel > mp.getCurrentLevelId()) {
+                    mp.setCurrentLevelId(nextLevel);
+                }
             }
             int spent = req.getTimeSpentMins() != null ? req.getTimeSpentMins() : 3;
             mp.setTimeSpentMins(mp.getTimeSpentMins() + spent);
@@ -176,11 +180,11 @@ public class ActivityProgressRollupService {
             existingRecords = new ArrayList<>();
         }
         boolean isFirstLevelAttempt = existingRecords.stream()
-                .noneMatch(r -> Objects.equals(r.getLevelNumber(), levelNum));
+                .noneMatch(r -> Objects.equals(r.getLevelNumber(), levelNum) && Boolean.TRUE.equals(r.getIsPassed()));
 
-        int stars = isBoss ? 15 : 5;
+        int stars = computeMapStars(score, isBoss);
 
-        if (isFirstLevelAttempt) {
+        if (isFirstLevelAttempt && isPassedScore) {
             ps.recordMapActivity(stars);
         }
 
@@ -197,26 +201,13 @@ public class ActivityProgressRollupService {
             }
         }
 
-        // Check badge unlocks
-        if (ps.getStarsEarned() >= 30) {
-            unlockBadge(ps.getUserId(), "math");
-        }
-        if (ps.getStarsEarned() >= 60) {
-            unlockBadge(ps.getUserId(), "ict");
-        }
-        if (ps.getStarsEarned() >= 100) {
-            unlockBadge(ps.getUserId(), "environmental");
-        }
-        summaryRepo.save(ps);
-
-        // 3. Save or Update Record in ActivityProgressRecord
-        BigDecimal score = req.getScorePercentage() != null ? req.getScorePercentage() : BigDecimal.valueOf(100);
         String subjectName = (req.getSubjectName() != null && !req.getSubjectName().isBlank())
                 ? req.getSubjectName()
                 : ((mp.getCourseProgress() != null && mp.getCourseProgress().getSubjectProgress() != null)
                 ? mp.getCourseProgress().getSubjectProgress().getSubjectName()
                 : "Mathematics");
 
+        // Save or Update Record in ActivityProgressRecord before recomputing averages/badges
         Optional<ActivityProgressRecord> existingRec = existingRecords.stream()
                 .filter(r -> Objects.equals(r.getLevelNumber(), levelNum))
                 .findFirst();
@@ -226,7 +217,7 @@ public class ActivityProgressRollupService {
             if (score.compareTo(r.getScorePercentage() != null ? r.getScorePercentage() : BigDecimal.ZERO) > 0) {
                 r.setScorePercentage(score);
                 r.setMarksObtained(score);
-                r.setIsPassed(score.compareTo(BigDecimal.valueOf(60)) >= 0);
+                r.setIsPassed(isPassedScore);
             }
             int spent = req.getTimeSpentMins() != null ? req.getTimeSpentMins() : 3;
             r.setTimeSpentMins((r.getTimeSpentMins() != null ? r.getTimeSpentMins() : 0) + spent);
@@ -244,12 +235,16 @@ public class ActivityProgressRollupService {
                     .marksObtained(score)
                     .totalMarks(BigDecimal.valueOf(100))
                     .timeSpentMins(req.getTimeSpentMins() != null ? req.getTimeSpentMins() : 3)
-                    .isPassed(score.compareTo(BigDecimal.valueOf(60)) >= 0)
+                    .isPassed(isPassedScore)
                     .build());
         }
 
+        unlockQualifyingBadges(ps, score, subjectName, isBoss && isPassedScore);
+        updateAverageScore(ps);
+        summaryRepo.save(ps);
+
         // 4. Update Aggregate Topic Analytics
-        updateTopicAnalytics(req.getModuleId(), req.getCourseId(), subjectName, score, true, isBoss);
+        updateTopicAnalytics(req.getModuleId(), req.getCourseId(), subjectName, score, true, isBoss && isPassedScore);
     }
 
     @Transactional
@@ -269,18 +264,6 @@ public class ActivityProgressRollupService {
 
         int stars = req.getStarsEarned() != null ? req.getStarsEarned() : 10;
         ps.recordPracticeActivity(stars);
-
-        // Check badge unlocks
-        if (ps.getStarsEarned() >= 30) {
-            unlockBadge(ps.getUserId(), "math");
-        }
-        if (ps.getStarsEarned() >= 60) {
-            unlockBadge(ps.getUserId(), "ict");
-        }
-        if (ps.getStarsEarned() >= 100) {
-            unlockBadge(ps.getUserId(), "environmental");
-        }
-        summaryRepo.save(ps);
 
         String subjectName = req.getSubjectName() != null ? req.getSubjectName() : "Mathematics";
 
@@ -304,8 +287,78 @@ public class ActivityProgressRollupService {
                 .marksObtained(score)
                 .totalMarks(BigDecimal.valueOf(100))
                 .timeSpentMins(req.getTimeSpentMins() != null ? req.getTimeSpentMins() : 5)
-                .isPassed(score.compareTo(BigDecimal.valueOf(60)) >= 0)
+                .isPassed(score.compareTo(BigDecimal.valueOf(40)) >= 0)
                 .build());
+
+        unlockQualifyingBadges(ps, score, subjectName, false);
+        updateAverageScore(ps);
+        summaryRepo.save(ps);
+    }
+
+    private int computeMapStars(BigDecimal score, boolean isBoss) {
+        if (score.compareTo(BigDecimal.valueOf(40)) < 0) {
+            return 0;
+        }
+        if (isBoss) {
+            return 15;
+        }
+        if (score.compareTo(BigDecimal.valueOf(80)) >= 0) {
+            return 5;
+        }
+        if (score.compareTo(BigDecimal.valueOf(60)) >= 0) {
+            return 3;
+        }
+        return 2;
+    }
+
+    private void unlockQualifyingBadges(ProgressSummary ps, BigDecimal score, String subjectName, boolean completedBoss) {
+        Long userId = ps.getUserId();
+        int totalStars = ps.getStarsEarned() != null ? ps.getStarsEarned() : 0;
+        int mapDone = ps.getMapActivitiesDone() != null ? ps.getMapActivitiesDone() : 0;
+
+        if (score.compareTo(BigDecimal.valueOf(40)) >= 0) {
+            unlockBadge(userId, "first_quest");
+            unlockBadge(userId, "bronze_achiever");
+        }
+        if (score.compareTo(BigDecimal.valueOf(60)) >= 0) {
+            unlockBadge(userId, "silver_achiever");
+        }
+        if (score.compareTo(BigDecimal.valueOf(80)) >= 0) {
+            unlockBadge(userId, "gold_achiever");
+        }
+        if (score.compareTo(BigDecimal.valueOf(90)) >= 0) {
+            unlockBadge(userId, "diamond_master");
+        }
+        if (completedBoss) {
+            unlockBadge(userId, "module_champion");
+        }
+        if (mapDone >= 3) {
+            unlockBadge(userId, "quest_explorer");
+        }
+
+        String lowerSub = subjectName != null ? subjectName.toLowerCase() : "";
+        if (score.compareTo(BigDecimal.valueOf(60)) >= 0) {
+            if (lowerSub.contains("math")) unlockBadge(userId, "math");
+            if (lowerSub.contains("ict") || lowerSub.contains("comput") || lowerSub.contains("tech")) unlockBadge(userId, "ict");
+            if (lowerSub.contains("env") || lowerSub.contains("science") || lowerSub.contains("nature")) unlockBadge(userId, "environmental");
+        }
+
+        if (totalStars >= 30) unlockBadge(userId, "math");
+        if (totalStars >= 60) unlockBadge(userId, "ict");
+        if (totalStars >= 100) unlockBadge(userId, "environmental");
+    }
+
+    private void updateAverageScore(ProgressSummary ps) {
+        List<ActivityProgressRecord> records = recordRepo.findByUserIdOrderByCompletedAtDesc(ps.getUserId());
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        double avg = records.stream()
+                .filter(r -> r.getScorePercentage() != null)
+                .mapToDouble(r -> r.getScorePercentage().doubleValue())
+                .average()
+                .orElse(0.0);
+        ps.setAverageScore(BigDecimal.valueOf(avg).setScale(2, RoundingMode.HALF_UP));
     }
 
     private void unlockBadge(Long userId, String badgeCode) {
